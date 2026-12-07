@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { ExternalLink, X } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { useAuth } from '../context/AuthContext';
 
 interface AuthModalProps {
@@ -16,12 +17,14 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setMode(initialMode);
       setError(null);
+      setUnauthorizedHost(null);
       setMessage(null);
     }
   }, [open, initialMode]);
@@ -49,8 +52,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
 
     if (combined.includes('auth/unauthorized-domain')) {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-      return `Sign-in is not authorized for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+      setUnauthorizedHost(host);
+      return `Google Sign-In is not yet authorized for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
     }
+    setUnauthorizedHost(null);
     if (combined.includes('auth/operation-not-allowed')) {
       return 'This sign-in provider is not yet enabled in Firebase Console (Authentication → Sign-in method). Try Google Sign-In or enable Email/Password.';
     }
@@ -91,6 +96,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setUnauthorizedHost(null);
     setMessage(null);
     setLoading(true);
 
@@ -116,6 +122,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
 
   const handleGoogle = async () => {
     setError(null);
+    setUnauthorizedHost(null);
     setMessage(null);
     setLoading(true);
     try {
@@ -265,12 +272,23 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           )}
 
           {error && (
-            <p
+            <div
               role="alert"
-              className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg p-2.5"
+              className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg p-2.5 space-y-1.5"
             >
-              {error}
-            </p>
+              <p>{error}</p>
+              {unauthorizedHost && (
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold underline text-rose-700 dark:text-rose-300 hover:opacity-80"
+                >
+                  <span>Open Firebase Authorized Domains ({firebaseConfig.projectId})</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           )}
           {message && (
             <p className="text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-lg p-2.5">
@@ -301,6 +319,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
                 onClick={() => {
                   setMode('register');
                   setError(null);
+                  setUnauthorizedHost(null);
                   setMessage(null);
                 }}
                 className="hover:text-slate-900 dark:hover:text-white underline"
@@ -312,6 +331,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
                 onClick={() => {
                   setMode('reset');
                   setError(null);
+                  setUnauthorizedHost(null);
                   setMessage(null);
                 }}
                 className="hover:text-slate-900 dark:hover:text-white underline"
@@ -325,6 +345,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
               onClick={() => {
                 setMode('signin');
                 setError(null);
+                setUnauthorizedHost(null);
                 setMessage(null);
               }}
               className="hover:text-slate-900 dark:hover:text-white underline"
