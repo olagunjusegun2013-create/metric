@@ -1,21 +1,4 @@
 import { useEffect, useState } from 'react';
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-  type Timestamp,
-} from 'firebase/firestore';
-import { useAuth } from '../context/AuthContext';
-import { db } from '../lib/firebase';
-import { handleFirestoreError, OperationType } from '../lib/firestoreError';
 import { evaluatePriceAlertsApi } from '../lib/apiClient';
 import type {
   CabinClass,
@@ -27,7 +10,6 @@ import type {
 
 export interface SavedFlightRecord {
   id: string;
-  userId: string;
   airline: string;
   airlineCode: string;
   flightNumber: string;
@@ -44,12 +26,11 @@ export interface SavedFlightRecord {
   currency: CurrencyCode;
   provider: string;
   bookingUrl?: string;
-  createdAt?: Timestamp | null;
+  createdAt: string;
 }
 
 export interface PriceAlertRecord {
   id: string;
-  userId: string;
   origin: string;
   destination: string;
   travelDate: string;
@@ -59,25 +40,23 @@ export interface PriceAlertRecord {
   lastObservedPrice?: number;
   currency: CurrencyCode;
   active: boolean;
-  lastNotifiedAt?: Timestamp | null;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  lastNotifiedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface FlightNotificationRecord {
   id: string;
-  userId: string;
   flightIdentifier: string;
   notificationType: 'PRICE_DROP' | 'SAVED_SEARCH_UPDATE' | 'TARGET_REACHED' | 'SYSTEM';
   message: string;
   route?: string;
   read: boolean;
-  createdAt?: Timestamp | null;
+  createdAt: string;
 }
 
 export interface SearchHistoryRecord {
   id: string;
-  userId: string;
   origin: string;
   destination: string;
   departureDate: string;
@@ -87,136 +66,130 @@ export interface SearchHistoryRecord {
   cabinClass: CabinClass;
   lowestObservedFare?: number;
   currency: CurrencyCode;
-  createdAt?: Timestamp | null;
+  createdAt: string;
+}
+
+export interface TravellerPreferences {
+  fullName: string;
+  preferredCurrency: CurrencyCode;
+  browserNotifications: boolean;
+}
+
+const STORAGE_KEYS = {
+  savedFlights: 'mytrip:savedFlights',
+  priceAlerts: 'mytrip:priceAlerts',
+  notifications: 'mytrip:notifications',
+  searchHistory: 'mytrip:searchHistory',
+  observations: 'mytrip:priceObservations',
+  preferences: 'mytrip:preferences',
+} as const;
+
+const DEFAULT_PREFERENCES: TravellerPreferences = {
+  fullName: 'Traveller',
+  preferredCurrency: 'NGN',
+  browserNotifications: false,
+};
+
+function readStorage<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage<T>(key: string, value: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function useTravelData() {
-  const { user, profile, authReady, getIdToken } = useAuth();
-  const [savedFlights, setSavedFlights] = useState<SavedFlightRecord[]>([]);
-  const [priceAlerts, setPriceAlerts] = useState<PriceAlertRecord[]>([]);
-  const [notifications, setNotifications] = useState<FlightNotificationRecord[]>([]);
-  const [searchHistory, setSearchHistory] = useState<SearchHistoryRecord[]>([]);
-  const [userObservations, setUserObservations] = useState<PriceObservationPoint[]>([]);
+  const [savedFlights, setSavedFlights] = useState<SavedFlightRecord[]>(() =>
+    readStorage<SavedFlightRecord[]>(STORAGE_KEYS.savedFlights, [])
+  );
+  const [priceAlerts, setPriceAlerts] = useState<PriceAlertRecord[]>(() =>
+    readStorage<PriceAlertRecord[]>(STORAGE_KEYS.priceAlerts, [])
+  );
+  const [notifications, setNotifications] = useState<FlightNotificationRecord[]>(() =>
+    readStorage<FlightNotificationRecord[]>(STORAGE_KEYS.notifications, [])
+  );
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryRecord[]>(() =>
+    readStorage<SearchHistoryRecord[]>(STORAGE_KEYS.searchHistory, [])
+  );
+  const [userObservations, setUserObservations] = useState<PriceObservationPoint[]>(() =>
+    readStorage<PriceObservationPoint[]>(STORAGE_KEYS.observations, [])
+  );
+  const [preferences, setPreferences] = useState<TravellerPreferences>(() => ({
+    ...DEFAULT_PREFERENCES,
+    ...readStorage<Partial<TravellerPreferences>>(STORAGE_KEYS.preferences, {}),
+  }));
 
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
-      setSavedFlights([]);
-      setPriceAlerts([]);
-      setNotifications([]);
-      setSearchHistory([]);
-      setUserObservations([]);
-      return;
-    }
+    writeStorage(STORAGE_KEYS.savedFlights, savedFlights);
+  }, [savedFlights]);
 
-    const qSaved = query(
-      collection(db, 'savedFlights'),
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(40)
-    );
-    const unsubSaved = onSnapshot(
-      qSaved,
-      (snap) => {
-        setSavedFlights(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SavedFlightRecord));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'savedFlights')
-    );
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.priceAlerts, priceAlerts);
+  }, [priceAlerts]);
 
-    const qAlerts = query(
-      collection(db, 'priceAlerts'),
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(30)
-    );
-    const unsubAlerts = onSnapshot(
-      qAlerts,
-      (snap) => {
-        setPriceAlerts(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PriceAlertRecord));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'priceAlerts')
-    );
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.notifications, notifications);
+  }, [notifications]);
 
-    const qNotifs = query(
-      collection(db, 'flightNotifications'),
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(40)
-    );
-    const unsubNotifs = onSnapshot(
-      qNotifs,
-      (snap) => {
-        setNotifications(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as FlightNotificationRecord));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'flightNotifications')
-    );
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.searchHistory, searchHistory);
+  }, [searchHistory]);
 
-    const qHistory = query(
-      collection(db, 'searchHistory'),
-      where('userId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(25)
-    );
-    const unsubHistory = onSnapshot(
-      qHistory,
-      (snap) => {
-        setSearchHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SearchHistoryRecord));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'searchHistory')
-    );
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.observations, userObservations);
+  }, [userObservations]);
 
-    const qObs = query(
-      collection(db, 'priceObservations'),
-      where('userId', '==', user.uid),
-      orderBy('observedAt', 'desc'),
-      limit(100)
-    );
-    const unsubObs = onSnapshot(
-      qObs,
-      (snap) => {
-        setUserObservations(
-          snap.docs.map((d) => {
-            const raw = d.data();
-            const ts = raw.observedAt as Timestamp | undefined;
-            return {
-              id: d.id,
-              route: String(raw.route || ''),
-              origin: String(raw.origin || ''),
-              destination: String(raw.destination || ''),
-              travelDate: String(raw.travelDate || ''),
-              observedPrice: Number(raw.observedPrice || 0),
-              currency: raw.currency as CurrencyCode,
-              airline: String(raw.airline || ''),
-              provider: String(raw.provider || ''),
-              isSampleData: Boolean(raw.isSampleData),
-              observedAt: ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : new Date().toISOString(),
-            };
-          })
-        );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'priceObservations')
-    );
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.preferences, preferences);
+  }, [preferences]);
 
-    return () => {
-      unsubSaved();
-      unsubAlerts();
-      unsubNotifs();
-      unsubHistory();
-      unsubObs();
-    };
-  }, [authReady, user, user?.emailVerified]);
+  const updatePreferences = async (patch: Partial<TravellerPreferences>) => {
+    setPreferences((prev) => ({
+      fullName:
+        typeof patch.fullName === 'string' && patch.fullName.trim()
+          ? patch.fullName.trim().slice(0, 120)
+          : prev.fullName,
+      preferredCurrency: patch.preferredCurrency ?? prev.preferredCurrency,
+      browserNotifications:
+        typeof patch.browserNotifications === 'boolean'
+          ? patch.browserNotifications
+          : prev.browserNotifications,
+    }));
+  };
 
   const saveFlight = async (offer: FlightOffer) => {
-    if (!user || !user.emailVerified) {
-      throw new Error('Please sign in with a verified account to save flights.');
-    }
-    const payload: Record<string, unknown> = {
-      userId: user.uid,
+    const link = offer.bookingUrl || offer.airlineWebsiteUrl;
+    const record: SavedFlightRecord = {
+      id: makeId('flight'),
       airline: offer.airline.slice(0, 80),
       airlineCode: offer.airlineCode.slice(0, 10),
       flightNumber: offer.flightNumber.slice(0, 20),
       origin: offer.origin.slice(0, 3).toUpperCase(),
       destination: offer.destination.slice(0, 3).toUpperCase(),
       departureDate: offer.departureDate.slice(0, 10),
+      returnDate:
+        offer.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(offer.returnDate)
+          ? offer.returnDate
+          : undefined,
       departureTime: offer.departureTime.slice(0, 40),
       arrivalTime: offer.arrivalTime.slice(0, 40),
       duration: offer.duration.slice(0, 30),
@@ -225,29 +198,14 @@ export function useTravelData() {
       fareAmount: Math.max(1, offer.fareAmount),
       currency: offer.currency,
       provider: offer.provider.slice(0, 50),
-      createdAt: serverTimestamp(),
+      bookingUrl: link && link.length <= 500 ? link : undefined,
+      createdAt: new Date().toISOString(),
     };
-    if (offer.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(offer.returnDate)) {
-      payload.returnDate = offer.returnDate;
-    }
-    const link = offer.bookingUrl || offer.airlineWebsiteUrl;
-    if (link && link.length <= 500) {
-      payload.bookingUrl = link;
-    }
-
-    try {
-      await addDoc(collection(db, 'savedFlights'), payload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'savedFlights');
-    }
+    setSavedFlights((prev) => [record, ...prev].slice(0, 40));
   };
 
   const removeSavedFlight = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, 'savedFlights', id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `savedFlights/${id}`);
-    }
+    setSavedFlights((prev) => prev.filter((item) => item.id !== id));
   };
 
   const createPriceAlert = async (input: {
@@ -260,104 +218,91 @@ export function useTravelData() {
     currency: CurrencyCode;
     lastObservedPrice?: number;
   }) => {
-    if (!user || !user.emailVerified) {
-      throw new Error('Please sign in with a verified account to create price alerts.');
-    }
-    const payload: Record<string, unknown> = {
-      userId: user.uid,
+    const now = new Date().toISOString();
+    const record: PriceAlertRecord = {
+      id: makeId('alert'),
       origin: input.origin.slice(0, 3).toUpperCase(),
       destination: input.destination.slice(0, 3).toUpperCase(),
       travelDate: input.travelDate.slice(0, 10),
+      returnDate:
+        input.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(input.returnDate)
+          ? input.returnDate
+          : undefined,
       cabinClass: input.cabinClass,
       targetPrice: Math.max(1, Math.round(input.targetPrice)),
+      lastObservedPrice:
+        typeof input.lastObservedPrice === 'number' && input.lastObservedPrice > 0
+          ? Math.round(input.lastObservedPrice)
+          : undefined,
       currency: input.currency,
       active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: now,
+      updatedAt: now,
     };
-    if (input.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(input.returnDate)) {
-      payload.returnDate = input.returnDate;
-    }
-    if (typeof input.lastObservedPrice === 'number' && input.lastObservedPrice > 0) {
-      payload.lastObservedPrice = Math.round(input.lastObservedPrice);
-    }
-
-    try {
-      await addDoc(collection(db, 'priceAlerts'), payload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'priceAlerts');
-    }
+    setPriceAlerts((prev) => [record, ...prev].slice(0, 30));
   };
 
   const updatePriceAlert = async (
     alertId: string,
-    patch: Partial<{ targetPrice: number; active: boolean; travelDate: string; cabinClass: CabinClass; currency: CurrencyCode }>
+    patch: Partial<{
+      targetPrice: number;
+      active: boolean;
+      travelDate: string;
+      cabinClass: CabinClass;
+      currency: CurrencyCode;
+    }>
   ) => {
-    const sanitized: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (typeof patch.targetPrice === 'number' && patch.targetPrice > 0) {
-      sanitized.targetPrice = Math.round(patch.targetPrice);
-    }
-    if (typeof patch.active === 'boolean') {
-      sanitized.active = patch.active;
-    }
-    if (patch.travelDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.travelDate)) {
-      sanitized.travelDate = patch.travelDate;
-    }
-    if (patch.cabinClass) {
-      sanitized.cabinClass = patch.cabinClass;
-    }
-    if (patch.currency) {
-      sanitized.currency = patch.currency;
-    }
-
-    try {
-      await updateDoc(doc(db, 'priceAlerts', alertId), sanitized);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `priceAlerts/${alertId}`);
-    }
+    const now = new Date().toISOString();
+    setPriceAlerts((prev) =>
+      prev.map((item) => {
+        if (item.id !== alertId) return item;
+        return {
+          ...item,
+          ...(typeof patch.targetPrice === 'number' && patch.targetPrice > 0
+            ? { targetPrice: Math.round(patch.targetPrice) }
+            : {}),
+          ...(typeof patch.active === 'boolean' ? { active: patch.active } : {}),
+          ...(patch.travelDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.travelDate)
+            ? { travelDate: patch.travelDate }
+            : {}),
+          ...(patch.cabinClass ? { cabinClass: patch.cabinClass } : {}),
+          ...(patch.currency ? { currency: patch.currency } : {}),
+          updatedAt: now,
+        };
+      })
+    );
   };
 
   const deletePriceAlert = async (alertId: string) => {
-    try {
-      await deleteDoc(doc(db, 'priceAlerts', alertId));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `priceAlerts/${alertId}`);
-    }
+    setPriceAlerts((prev) => prev.filter((item) => item.id !== alertId));
   };
 
   const recordSearchAndObservation = async (
     params: FlightSearchParams,
     cheapestOffer?: FlightOffer
   ) => {
-    if (!user || !user.emailVerified) return;
-
-    const searchPayload: Record<string, unknown> = {
-      userId: user.uid,
+    const now = new Date().toISOString();
+    const historyItem: SearchHistoryRecord = {
+      id: makeId('search'),
       origin: params.origin.slice(0, 3).toUpperCase(),
       destination: params.destination.slice(0, 3).toUpperCase(),
       departureDate: params.departureDate.slice(0, 10),
-      tripType: params.tripType,
+      returnDate:
+        params.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(params.returnDate)
+          ? params.returnDate
+          : undefined,
+      tripType: params.tripType === 'round-trip' ? 'round-trip' : 'one-way',
       passengers: Math.max(1, Math.min(9, params.passengers)),
       cabinClass: params.cabinClass,
+      lowestObservedFare: cheapestOffer ? cheapestOffer.fareAmount : undefined,
       currency: params.currency,
-      createdAt: serverTimestamp(),
+      createdAt: now,
     };
-    if (params.returnDate && /^\d{4}-\d{2}-\d{2}$/.test(params.returnDate)) {
-      searchPayload.returnDate = params.returnDate;
-    }
-    if (cheapestOffer) {
-      searchPayload.lowestObservedFare = cheapestOffer.fareAmount;
-    }
-
-    try {
-      await addDoc(collection(db, 'searchHistory'), searchPayload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'searchHistory');
-    }
+    setSearchHistory((prev) => [historyItem, ...prev].slice(0, 25));
 
     if (cheapestOffer) {
-      const obsPayload = {
-        userId: user.uid,
+      const obs: PriceObservationPoint = {
+        id: makeId('obs'),
         route: `${params.origin}-${params.destination}`,
         origin: params.origin,
         destination: params.destination,
@@ -367,34 +312,21 @@ export function useTravelData() {
         airline: cheapestOffer.airline.slice(0, 80),
         provider: cheapestOffer.provider.slice(0, 50),
         isSampleData: cheapestOffer.isSampleData,
-        observedAt: serverTimestamp(),
+        observedAt: now,
       };
-      try {
-        await addDoc(collection(db, 'priceObservations'), obsPayload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, 'priceObservations');
-      }
+      setUserObservations((prev) => [obs, ...prev].slice(0, 100));
     }
   };
 
   const markNotificationRead = async (id: string) => {
-    try {
-      await updateDoc(doc(db, 'flightNotifications', id), { read: true });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `flightNotifications/${id}`);
-    }
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
   };
 
   const evaluateAlertsNow = async () => {
-    if (!user || !user.emailVerified) return { checked: 0, triggered: 0 };
     const activeAlerts = priceAlerts.filter((a) => a.active);
     if (activeAlerts.length === 0) return { checked: 0, triggered: 0 };
 
-    const token = await getIdToken();
-    if (!token) return { checked: 0, triggered: 0 };
-
     const res = await evaluatePriceAlertsApi(
-      token,
       activeAlerts.map((a) => ({
         id: a.id,
         origin: a.origin,
@@ -403,51 +335,50 @@ export function useTravelData() {
         cabinClass: a.cabinClass,
         targetPrice: a.targetPrice,
         currency: a.currency,
-        lastNotifiedAt:
-          a.lastNotifiedAt && typeof a.lastNotifiedAt.toDate === 'function'
-            ? a.lastNotifiedAt.toDate().toISOString()
-            : undefined,
+        lastNotifiedAt: a.lastNotifiedAt,
       }))
     );
 
+    const now = new Date().toISOString();
     let triggeredCount = 0;
-    for (const ev of res.evaluations) {
-      const alertObj = activeAlerts.find((a) => a.id === ev.alertId);
-      if (!alertObj) continue;
+    const newNotifications: FlightNotificationRecord[] = [];
+    const evalMap = new Map(res.evaluations.map((ev) => [ev.alertId, ev]));
 
-      const updatePayload: Record<string, unknown> = {
-        lastObservedPrice: ev.observedPrice,
-        updatedAt: serverTimestamp(),
-      };
-      if (ev.triggered) {
-        updatePayload.lastNotifiedAt = serverTimestamp();
-        triggeredCount += 1;
-
-        const msg = `${alertObj.origin}–${alertObj.destination} (${alertObj.travelDate}) reached ${ev.currency} ${ev.observedPrice.toLocaleString()} on ${ev.airline}.`;
-        try {
-          await addDoc(collection(db, 'flightNotifications'), {
-            userId: user.uid,
+    setPriceAlerts((prev) =>
+      prev.map((alertObj) => {
+        const ev = evalMap.get(alertObj.id);
+        if (!ev) return alertObj;
+        if (ev.triggered) {
+          triggeredCount += 1;
+          const msg = `${alertObj.origin}–${alertObj.destination} (${alertObj.travelDate}) reached ${ev.currency} ${ev.observedPrice.toLocaleString()} on ${ev.airline}.`;
+          newNotifications.push({
+            id: makeId('notif'),
             flightIdentifier: `${alertObj.origin}-${alertObj.destination}`,
             notificationType: 'TARGET_REACHED',
             message: msg.slice(0, 400),
             route: `${alertObj.origin}-${alertObj.destination}`,
             read: false,
-            createdAt: serverTimestamp(),
+            createdAt: now,
           });
-
-          if (profile?.browserNotifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          if (
+            preferences.browserNotifications &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
             new Notification('MyTrip Fare Alert', { body: msg });
           }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, 'flightNotifications');
         }
-      }
+        return {
+          ...alertObj,
+          lastObservedPrice: ev.observedPrice,
+          ...(ev.triggered ? { lastNotifiedAt: now } : {}),
+          updatedAt: now,
+        };
+      })
+    );
 
-      try {
-        await updateDoc(doc(db, 'priceAlerts', alertObj.id), updatePayload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `priceAlerts/${alertObj.id}`);
-      }
+    if (newNotifications.length > 0) {
+      setNotifications((prev) => [...newNotifications, ...prev].slice(0, 40));
     }
 
     return { checked: res.evaluations.length, triggered: triggeredCount };
@@ -459,6 +390,8 @@ export function useTravelData() {
     notifications,
     searchHistory,
     userObservations,
+    preferences,
+    updatePreferences,
     unreadCount: notifications.filter((n) => !n.read).length,
     saveFlight,
     removeSavedFlight,

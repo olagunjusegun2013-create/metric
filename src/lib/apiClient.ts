@@ -1,7 +1,6 @@
 import { searchAirportsLocal } from '../data/airports';
 import type {
   AirportOption,
-  ApiLogEntry,
   BookingLinkOption,
   CabinClass,
   CurrencyCode,
@@ -9,9 +8,7 @@ import type {
   FlexibleDateFare,
   FlightOffer,
   FlightSearchParams,
-  PlatformSettingsState,
   PriceObservationPoint,
-  ProviderStatus,
   RevalidatedOfferResponse,
 } from '../types/flight';
 
@@ -41,6 +38,17 @@ async function parseJsonSafe<T>(res: Response): Promise<T> {
   }
 
   if (data === null || typeof data !== 'object') {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      throw new Error(
+        `Flight discovery server returned an empty response (${res.status}). Please retry.`
+      );
+    }
+    if (trimmed.startsWith('<')) {
+      throw new Error(
+        'Flight API route returned HTML instead of JSON. Ensure the backend /api server is running.'
+      );
+    }
     throw new Error('Unexpected response format received from flight discovery server.');
   }
 
@@ -291,7 +299,6 @@ export async function fetchPriceIntelligence(
 }
 
 export async function evaluatePriceAlertsApi(
-  token: string,
   alerts: Array<{
     id: string;
     origin: string;
@@ -318,7 +325,6 @@ export async function evaluatePriceAlertsApi(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ alerts }),
   });
@@ -338,52 +344,4 @@ export async function evaluatePriceAlertsApi(
     evaluations: Array.isArray(raw.evaluations) ? raw.evaluations : [],
     checkedAt: typeof raw.checkedAt === 'string' ? raw.checkedAt : new Date().toISOString(),
   };
-}
-
-export async function fetchAdminOverview(token: string): Promise<{
-  settings: PlatformSettingsState;
-  providers: ProviderStatus[];
-  totalSearches: number;
-  monitor: {
-    totalObservations: number;
-    totalAlertsTriggered: number;
-    lastMonitorRunAt: string | null;
-  };
-  apiLogs: ApiLogEntry[];
-  notificationLogs: Array<{
-    id: string;
-    timestamp: string;
-    route: string;
-    channel: string;
-    delivered: boolean;
-    summary: string;
-  }>;
-}> {
-  const res = await fetch('/api/admin/overview', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonSafe(res);
-}
-
-export async function updateAdminSettingsApi(
-  token: string,
-  settings: Partial<PlatformSettingsState>
-): Promise<{ settings: PlatformSettingsState }> {
-  const res = await fetch('/api/admin/settings', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(settings),
-  });
-  return parseJsonSafe(res);
-}
-
-export async function runAdminMonitorSweep(token: string): Promise<{ recorded: number; runAt: string }> {
-  const res = await fetch('/api/admin/run-monitor', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJsonSafe(res);
 }

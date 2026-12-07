@@ -10,7 +10,6 @@ import {
   YAxis,
 } from 'recharts';
 import { AirportInput } from '../components/AirportInput';
-import { useAuth } from '../context/AuthContext';
 import { fetchPriceIntelligence, searchFlightsApi } from '../lib/apiClient';
 import { formatMoney, formatTimestampShort } from '../lib/currency';
 import type {
@@ -34,7 +33,6 @@ export function PriceIntelligencePage({
   onRecordUserObservation,
   onCreateAlertFromRoute,
 }: PriceIntelligencePageProps) {
-  const { user } = useAuth();
   const [origin, setOrigin] = useState('LOS');
   const [destination, setDestination] = useState('LHR');
   const [travelDate, setTravelDate] = useState(
@@ -123,7 +121,7 @@ export function PriceIntelligencePage({
         currency,
       };
       const result = await searchFlightsApi(searchParams);
-      if (result.offers.length > 0 && user && user.emailVerified) {
+      if (result.offers.length > 0) {
         await onRecordUserObservation(searchParams, result.offers[0]);
       }
       await loadData();

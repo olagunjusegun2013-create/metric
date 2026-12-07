@@ -1,6 +1,5 @@
-import { Menu, User, X } from 'lucide-react';
+import { Bookmark, Menu, X } from 'lucide-react';
 import { useState } from 'react';
-import { useAuth } from '../context/AuthContext';
 
 export type PageView =
   | 'home'
@@ -9,13 +8,11 @@ export type PageView =
   | 'destination'
   | 'intelligence'
   | 'alerts'
-  | 'dashboard'
-  | 'admin';
+  | 'dashboard';
 
 interface NavbarProps {
   currentPage: PageView;
   onNavigate: (page: PageView) => void;
-  onOpenAuth: (mode?: 'signin' | 'register') => void;
   unreadCount: number;
 }
 
@@ -30,17 +27,13 @@ const NAV_ITEMS: Array<{ id: PageView; label: string }> = [
 export function Navbar({
   currentPage,
   onNavigate,
-  onOpenAuth,
   unreadCount,
 }: NavbarProps) {
-  const { user, profile, isAdmin, logout } = useAuth();
-  const [menuOpen, setMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const handleSelectPage = (page: PageView) => {
     onNavigate(page);
     setMobileNavOpen(false);
-    setMenuOpen(false);
   };
 
   return (
@@ -78,81 +71,29 @@ export function Navbar({
 
         {/* Zone 3: 1 primary action area */}
         <div className="flex items-center gap-3 shrink-0 relative">
-          {user ? (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className="flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={() => handleSelectPage('dashboard')}
+            className={`flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              currentPage === 'dashboard'
+                ? 'border-sky-600 bg-[#0B192C] text-white dark:bg-sky-600'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Bookmark className={`w-4 h-4 ${currentPage === 'dashboard' ? 'text-white' : 'text-sky-600'}`} />
+            <span>My Trips</span>
+            {unreadCount > 0 && (
+              <span
+                className={`text-xs font-mono ${
+                  currentPage === 'dashboard'
+                    ? 'text-sky-200'
+                    : 'text-sky-600 dark:text-sky-400'
+                }`}
               >
-                <User className="w-4 h-4 text-sky-600" />
-                <span className="max-w-[120px] truncate">
-                  {profile?.fullName || user.displayName || 'Account'}
-                </span>
-                {unreadCount > 0 && (
-                  <span className="text-xs font-mono text-sky-600 dark:text-sky-400">
-                    ({unreadCount})
-                  </span>
-                )}
-              </button>
-
-              {menuOpen && (
-                <div className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-50">
-                  <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      {user.email}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPage('dashboard')}
-                    className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    Traveller Dashboard
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPage('alerts')}
-                    className="w-full text-left px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    Price Alerts & Notices
-                  </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectPage('admin')}
-                      className="w-full text-left px-4 py-2 text-sm font-medium text-sky-700 dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      Admin Console
-                    </button>
-                  )}
-                  <div className="border-t border-slate-100 dark:border-slate-800 mt-1 pt-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setMenuOpen(false);
-                        await logout();
-                        if (currentPage === 'dashboard' || currentPage === 'admin') {
-                          onNavigate('home');
-                        }
-                      }}
-                      className="w-full text-left px-4 py-2 text-sm text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      Sign Out
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onOpenAuth('signin')}
-              className="px-4 py-2 text-sm font-medium bg-[#0B192C] text-white dark:bg-sky-600 dark:hover:bg-sky-500 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              Sign In
-            </button>
-          )}
+                ({unreadCount})
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -182,18 +123,17 @@ export function Navbar({
               {item.label}
             </button>
           ))}
-          {!user && (
-            <button
-              type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                onOpenAuth('register');
-              }}
-              className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-sky-700 dark:text-sky-400"
-            >
-              Create Account
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => handleSelectPage('dashboard')}
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
+              currentPage === 'dashboard'
+                ? 'bg-slate-100 dark:bg-slate-800 text-[#0B192C] dark:text-white'
+                : 'text-sky-700 dark:text-sky-400'
+            }`}
+          >
+            My Trips &amp; Saved Flights
+          </button>
         </div>
       )}
     </header>

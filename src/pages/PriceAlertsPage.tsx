@@ -1,7 +1,6 @@
-import { Bell, Check, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { AirportInput } from '../components/AirportInput';
-import { useAuth } from '../context/AuthContext';
 import type { FlightNotificationRecord, PriceAlertRecord } from '../hooks/useTravelData';
 import { CURRENCY_OPTIONS, formatMoney } from '../lib/currency';
 import type { CabinClass, CurrencyCode } from '../types/flight';
@@ -11,6 +10,7 @@ interface PriceAlertsPageProps {
   defaultDestination?: string;
   defaultTargetPrice?: number;
   currency: CurrencyCode;
+  browserNotifications: boolean;
   alerts: PriceAlertRecord[];
   notifications: FlightNotificationRecord[];
   onCreateAlert: (input: {
@@ -28,7 +28,7 @@ interface PriceAlertsPageProps {
   onDeleteAlert: (id: string) => Promise<void>;
   onEvaluateNow: () => Promise<{ checked: number; triggered: number }>;
   onMarkNotificationRead: (id: string) => Promise<void>;
-  onOpenAuth: () => void;
+  onEnableBrowserNotifications: () => Promise<void>;
 }
 
 export function PriceAlertsPage({
@@ -36,6 +36,7 @@ export function PriceAlertsPage({
   defaultDestination = 'LHR',
   defaultTargetPrice,
   currency,
+  browserNotifications,
   alerts,
   notifications,
   onCreateAlert,
@@ -43,9 +44,8 @@ export function PriceAlertsPage({
   onDeleteAlert,
   onEvaluateNow,
   onMarkNotificationRead,
-  onOpenAuth,
+  onEnableBrowserNotifications,
 }: PriceAlertsPageProps) {
-  const { user, profile, updateUserPreferences } = useAuth();
   const [origin, setOrigin] = useState(defaultOrigin);
   const [destination, setDestination] = useState(defaultDestination);
   const [travelDate, setTravelDate] = useState(
@@ -64,10 +64,6 @@ export function PriceAlertsPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      onOpenAuth();
-      return;
-    }
     const priceNum = Number(targetPrice);
     if (!priceNum || priceNum <= 0 || origin === destination) {
       setFeedback('Enter distinct airports and a positive target fare.');
@@ -111,7 +107,7 @@ export function PriceAlertsPage({
     if (typeof Notification === 'undefined') return;
     const perm = await Notification.requestPermission();
     if (perm === 'granted') {
-      await updateUserPreferences({ browserNotifications: true });
+      await onEnableBrowserNotifications();
       setFeedback('Browser notifications enabled for price drops.');
     }
   };
@@ -129,28 +125,26 @@ export function PriceAlertsPage({
           </p>
         </div>
 
-        {user && (
-          <div className="flex flex-wrap items-center gap-3">
-            {!profile?.browserNotifications && typeof Notification !== 'undefined' && (
-              <button
-                type="button"
-                onClick={enableBrowserPush}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                Enable Browser Notifications
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-3">
+          {!browserNotifications && typeof Notification !== 'undefined' && (
             <button
               type="button"
-              onClick={handleCheckNow}
-              disabled={checking || alerts.length === 0}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B192C] dark:bg-sky-600 text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+              onClick={enableBrowserPush}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              <span>{checking ? 'Checking Fares...' : 'Check Active Alerts Now'}</span>
+              Enable Browser Notifications
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={handleCheckNow}
+            disabled={checking || alerts.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B192C] dark:bg-sky-600 text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+            <span>{checking ? 'Checking Fares...' : 'Check Active Alerts Now'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Create Alert Form (Translucent Glass Card with Soft Border per Aesthetic Direction) */}
@@ -162,15 +156,6 @@ export function PriceAlertsPage({
           <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
             Create New Price Alert
           </h2>
-          {!user && (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="text-xs font-semibold text-sky-700 dark:text-sky-400 underline"
-            >
-              Sign in required to save alerts
-            </button>
-          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -252,25 +237,7 @@ export function PriceAlertsPage({
       </form>
 
       {/* Active Alerts List + Notifications */}
-      {!user ? (
-        <div className="p-10 text-center rounded-2xl backdrop-blur-md bg-white/70 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 space-y-3">
-          <Bell className="w-6 h-6 text-sky-600 mx-auto" />
-          <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
-            Sign in to manage personal fare alerts
-          </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-            Your saved alerts and fare-drop notifications sync securely to your MyTrip profile.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            className="px-5 py-2.5 rounded-lg bg-[#0B192C] dark:bg-sky-600 text-white text-sm font-semibold"
-          >
-            Sign In or Create Account
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Alerts Column */}
           <div className="lg:col-span-7 space-y-3">
             <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
@@ -421,7 +388,6 @@ export function PriceAlertsPage({
             )}
           </div>
         </div>
-      )}
     </div>
   );
 }

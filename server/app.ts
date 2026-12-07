@@ -3,14 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import type { CabinClass, CurrencyCode } from '../src/types/flight.ts';
 import { searchAirportsLocal } from './data/airports.ts';
-import { requireAdmin, requireAuth } from './middleware/authMiddleware.ts';
-import type { AuthenticatedRequest } from './middleware/authMiddleware.ts';
-import {
-  getPlatformSettings,
-  getRecentApiLogs,
-  getTotalSearchesCount,
-  updatePlatformSettings,
-} from './services/cacheAndRateLimit.ts';
+import { getPlatformSettings } from './services/cacheAndRateLimit.ts';
 import {
   getBookingLinksForItinerary,
   getDestinationHighlights,
@@ -22,11 +15,6 @@ import {
 } from './services/flightSearchService.ts';
 import { UpstreamApiError } from './services/providers/ignavService.ts';
 import {
-  dispatchPriceDropEmailIfConfigured,
-  getRecentNotificationDispatchLogs,
-} from './services/notificationService.ts';
-import {
-  getMonitorTelemetry,
   getRouteObservations,
   markMonitorRun,
   shouldTriggerAlertNotification,
@@ -85,14 +73,6 @@ const EvaluateAlertsSchema = z.object({
     .max(20),
 });
 
-const AdminSettingsSchema = z.object({
-  defaultCurrency: CurrencySchema.optional(),
-  ignavEnabled: z.boolean().optional(),
-  amadeusEnabled: z.boolean().optional(),
-  demoFallbackEnabled: z.boolean().optional(),
-  cacheTtlSeconds: z.number().int().min(30).max(86400).optional(),
-});
-
 const BookingLinksSchema = z.object({
   ignavId: z.string().trim().min(1).max(256),
 });
@@ -123,12 +103,11 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Security headers (preserve iframe embedding for AI Studio and allow Firebase OAuth popups)
+  // Security headers (preserve iframe embedding for AI Studio)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
 
@@ -163,7 +142,22 @@ export function createApiApp(): express.Express {
     next();
   });
 
-  app.use(express.json({ limit: '100kb' }));
+  const jsonParser = express.json({ limit: '100kb' });
+  app.use((req, res, next) => {
+    if (req.body !== undefined && req.body !== null) {
+      if (typeof req.body === 'string' && req.body.trim().length > 0) {
+        try {
+          req.body = JSON.parse(req.body);
+        } catch {
+          res.status(400).json({ error: 'Invalid JSON request payload.' });
+          return;
+        }
+      }
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -394,8 +388,8 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Authenticated Price Alert Evaluation
-  app.post('/api/price-alerts/evaluate', requireAuth, async (req: AuthenticatedRequest, res) => {
+  // Price Alert Evaluation
+  app.post('/api/price-alerts/evaluate', async (req, res) => {
     const parsed = EvaluateAlertsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid alert evaluation payload.' });
@@ -434,20 +428,6 @@ export function createApiApp(): express.Express {
           alert.lastNotifiedAt
         );
 
-        let emailSent = false;
-        if (decision.trigger && req.user?.email) {
-          const emailRes = await dispatchPriceDropEmailIfConfigured({
-            recipientEmail: req.user.email,
-            route: `${alert.origin}-${alert.destination}`,
-            travelDate: alert.travelDate,
-            observedPrice: cheapest.fareAmount,
-            targetPrice: alert.targetPrice,
-            currency: alert.currency,
-            airline: cheapest.airline,
-          });
-          emailSent = emailRes.emailSent;
-        }
-
         evaluations.push({
           alertId: alert.id,
           observedPrice: cheapest.fareAmount,
@@ -455,7 +435,7 @@ export function createApiApp(): express.Express {
           airline: cheapest.airline,
           triggered: decision.trigger,
           reason: decision.reason,
-          emailSent,
+          emailSent: false,
         });
       } catch {
         // Skip failed route without crashing batch
@@ -466,67 +446,37 @@ export function createApiApp(): express.Express {
     res.json({ evaluations, checkedAt: new Date().toISOString() });
   });
 
-  // Protected Admin Endpoints
-  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
-    res.json({
-      settings: getPlatformSettings(),
-      providers: getProvidersHealth(),
-      totalSearches: getTotalSearchesCount(),
-      monitor: getMonitorTelemetry(),
-      apiLogs: getRecentApiLogs(30),
-      notificationLogs: getRecentNotificationDispatchLogs(),
-    });
-  });
-
-  app.post('/api/admin/settings', requireAdmin, (req, res) => {
-    const parsed = AdminSettingsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid platform settings payload.' });
-      return;
-    }
-    const updated = updatePlatformSettings(parsed.data);
-    res.json({ settings: updated });
-  });
-
-  app.post('/api/admin/run-monitor', requireAdmin, async (_req, res) => {
-    const coreRoutes = [
-      { origin: 'LOS', destination: 'LHR' },
-      { origin: 'LOS', destination: 'DXB' },
-      { origin: 'LOS', destination: 'NBO' },
-      { origin: 'LOS', destination: 'ABV' },
-      { origin: 'ACC', destination: 'LHR' },
-    ];
-    const nextMonth = new Date(Date.now() + 21 * 86400 * 1000).toISOString().slice(0, 10);
-    const currency = getPlatformSettings().defaultCurrency;
-
-    let recorded = 0;
-    for (const r of coreRoutes) {
-      try {
-        const result = await searchFlightsAggregated({
-          origin: r.origin,
-          destination: r.destination,
-          departureDate: nextMonth,
-          tripType: 'one-way',
-          passengers: 1,
-          cabinClass: 'Economy',
-          currency,
-        });
-        if (result.offers.length > 0) recorded += 1;
-      } catch {
-        // continue
-      }
-    }
-
-    const runAt = markMonitorRun();
-    res.json({ recorded, runAt });
-  });
-
   // Ensure unknown /api/* routes always return JSON 404 instead of falling through to SPA HTML
   app.use('/api', (req, res) => {
     res.status(404).json({
       error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
     });
   });
+
+  // Ensure unexpected API errors always return JSON rather than Express's default HTML error page
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (res.headersSent) return;
+      const status =
+        typeof err === 'object' &&
+        err !== null &&
+        'status' in err &&
+        typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      const message =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : 'Unexpected flight discovery server error.';
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  );
 
   return app;
 }

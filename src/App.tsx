@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AuthModal } from './components/AuthModal';
 import { BookingRedirectModal } from './components/BookingRedirectModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Navbar, type PageView } from './components/Navbar';
-import { AuthProvider, useAuth } from './context/AuthContext';
 import { useTravelData } from './hooks/useTravelData';
 import { searchFlexibleDatesApi, searchFlightsApi } from './lib/apiClient';
 import { CURATED_DESTINATIONS, type CuratedDestination } from './data/destinations';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DestinationDetailPage } from './pages/DestinationDetailPage';
 import { ExplorePage } from './pages/ExplorePage';
@@ -27,34 +24,25 @@ function defaultDateOffset(days: number): string {
   return new Date(Date.now() + days * 86400 * 1000).toISOString().slice(0, 10);
 }
 
-function resolvePathRoute(pathname: string): {
-  page: PageView;
-  authMode: 'signin' | 'register' | null;
-} {
+function resolvePathRoute(pathname: string): PageView {
   const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
-  if (normalized === '/login' || normalized === '/signin') {
-    return { page: 'home', authMode: 'signin' };
-  }
-  if (normalized === '/register' || normalized === '/signup') {
-    return { page: 'home', authMode: 'register' };
-  }
-  if (normalized === '/dashboard') return { page: 'dashboard', authMode: null };
-  if (normalized === '/alerts') return { page: 'alerts', authMode: null };
-  if (normalized === '/explore') return { page: 'explore', authMode: null };
-  if (normalized === '/search') return { page: 'search', authMode: null };
-  if (normalized === '/intelligence') return { page: 'intelligence', authMode: null };
-  if (normalized === '/admin') return { page: 'admin', authMode: null };
-  return { page: 'home', authMode: null };
+  if (normalized === '/dashboard') return 'dashboard';
+  if (normalized === '/alerts') return 'alerts';
+  if (normalized === '/explore') return 'explore';
+  if (normalized === '/search') return 'search';
+  if (normalized === '/intelligence') return 'intelligence';
+  return 'home';
 }
 
 function MyTripShell() {
-  const { preferredCurrency } = useAuth();
   const {
     savedFlights,
     priceAlerts,
     notifications,
     searchHistory,
     userObservations,
+    preferences,
+    updatePreferences,
     unreadCount,
     saveFlight,
     removeSavedFlight,
@@ -66,17 +54,11 @@ function MyTripShell() {
     evaluateAlertsNow,
   } = useTravelData();
 
-  const initialRoute =
-    typeof window !== 'undefined'
-      ? resolvePathRoute(window.location.pathname)
-      : { page: 'home' as PageView, authMode: null };
+  const initialPage =
+    typeof window !== 'undefined' ? resolvePathRoute(window.location.pathname) : 'home';
 
-  const [currentPage, setCurrentPage] = useState<PageView>(initialRoute.page);
+  const [currentPage, setCurrentPage] = useState<PageView>(initialPage);
   const [darkMode, setDarkMode] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(initialRoute.authMode !== null);
-  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register'>(
-    initialRoute.authMode ?? 'signin'
-  );
   const [selectedBookingOffer, setSelectedBookingOffer] = useState<FlightOffer | null>(null);
   const [selectedDestination, setSelectedDestination] = useState<CuratedDestination | null>(null);
 
@@ -98,7 +80,7 @@ function MyTripShell() {
     infants: 0,
     nonStopOnly: false,
     cabinClass: 'Economy',
-    currency: preferredCurrency,
+    currency: preferences.preferredCurrency,
   });
 
   const [offers, setOffers] = useState<FlightOffer[]>([]);
@@ -116,8 +98,8 @@ function MyTripShell() {
   const [lastRetrievedAt, setLastRetrievedAt] = useState<string | null>(null);
 
   useEffect(() => {
-    setSearchParams((prev) => ({ ...prev, currency: preferredCurrency }));
-  }, [preferredCurrency]);
+    setSearchParams((prev) => ({ ...prev, currency: preferences.preferredCurrency }));
+  }, [preferences.preferredCurrency]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -130,14 +112,7 @@ function MyTripShell() {
 
   useEffect(() => {
     const handlePopState = () => {
-      const next = resolvePathRoute(window.location.pathname);
-      setCurrentPage(next.page);
-      if (next.authMode) {
-        setAuthModalMode(next.authMode);
-        setAuthModalOpen(true);
-      } else {
-        setAuthModalOpen(false);
-      }
+      setCurrentPage(resolvePathRoute(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -260,7 +235,7 @@ function MyTripShell() {
         setSearchNotices(nextNotices);
         if (nextOffers.length > 0) {
           await recordSearchAndObservation(activeParams, nextOffers[0]).catch(() => {
-            // ignore if unauthenticated
+            // ignore storage errors
           });
         }
       })
@@ -381,10 +356,6 @@ function MyTripShell() {
       <Navbar
         currentPage={currentPage}
         onNavigate={handleNavigate}
-        onOpenAuth={(mode = 'signin') => {
-          setAuthModalMode(mode);
-          setAuthModalOpen(true);
-        }}
         unreadCount={unreadCount}
       />
 
@@ -481,6 +452,7 @@ function MyTripShell() {
             defaultDestination={alertPrefill.destination}
             defaultTargetPrice={alertPrefill.targetPrice}
             currency={searchParams.currency}
+            browserNotifications={preferences.browserNotifications}
             alerts={priceAlerts}
             notifications={notifications}
             onCreateAlert={createPriceAlert}
@@ -488,10 +460,7 @@ function MyTripShell() {
             onDeleteAlert={deletePriceAlert}
             onEvaluateNow={evaluateAlertsNow}
             onMarkNotificationRead={markNotificationRead}
-            onOpenAuth={() => {
-              setAuthModalMode('signin');
-              setAuthModalOpen(true);
-            }}
+            onEnableBrowserNotifications={() => updatePreferences({ browserNotifications: true })}
           />
         )}
 
@@ -501,18 +470,14 @@ function MyTripShell() {
             priceAlerts={priceAlerts}
             searchHistory={searchHistory}
             notifications={notifications}
+            preferences={preferences}
+            onUpdatePreferences={updatePreferences}
             onRemoveSavedFlight={removeSavedFlight}
             onDeleteAlert={deletePriceAlert}
             onRunSavedSearch={executeSearch}
             onNavigateAlerts={() => handleNavigate('alerts')}
-            onOpenAuth={() => {
-              setAuthModalMode('signin');
-              setAuthModalOpen(true);
-            }}
           />
         )}
-
-        {currentPage === 'admin' && <AdminDashboardPage />}
       </main>
 
       <Footer
@@ -531,20 +496,6 @@ function MyTripShell() {
         }}
         onClose={() => setSelectedBookingOffer(null)}
       />
-
-      <AuthModal
-        open={authModalOpen}
-        initialMode={authModalMode}
-        onClose={() => {
-          setAuthModalOpen(false);
-          if (typeof window !== 'undefined') {
-            const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
-            if (path === '/login' || path === '/signin' || path === '/register' || path === '/signup') {
-              window.history.replaceState(null, '', '/');
-            }
-          }
-        }}
-      />
     </div>
   );
 }
@@ -552,9 +503,7 @@ function MyTripShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <MyTripShell />
-      </AuthProvider>
+      <MyTripShell />
     </ErrorBoundary>
   );
 }
