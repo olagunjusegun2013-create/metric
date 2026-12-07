@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MapPin } from 'lucide-react';
+import { searchAirportsLocal } from '../data/airports';
 import { fetchAirports } from '../lib/apiClient';
 import type { AirportOption } from '../types/flight';
 
@@ -19,40 +20,52 @@ export function AirportInput({
   placeholder = 'City or IATA code',
 }: AirportInputProps) {
   const [query, setQuery] = useState(value);
-  const [options, setOptions] = useState<AirportOption[]>([]);
+  const [hasTyped, setHasTyped] = useState(false);
+  const [options, setOptions] = useState<AirportOption[]>(() => searchAirportsLocal('', 12));
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setQuery(value);
+    setHasTyped(false);
   }, [value]);
 
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: Event) => {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
+    document.addEventListener('pointerdown', handleOutside);
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('mousedown', handleOutside);
+    };
   }, []);
 
   useEffect(() => {
     if (!open) return;
+    const searchTerm = hasTyped ? query : '';
+    const immediateLocal = searchAirportsLocal(searchTerm, 12);
+    setOptions(immediateLocal);
+
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const list = await fetchAirports(query === value ? '' : query);
-        if (active) setOptions(list);
+        const list = await fetchAirports(searchTerm);
+        if (active && list.length > 0) {
+          setOptions(list);
+        }
       } catch {
-        // ignore transient lookup failures
+        // Keep immediate local matches if remote lookup fails
       }
     }, 120);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [query, open, value]);
+  }, [query, open, hasTyped]);
 
   const inputClasses =
     variant === 'glass'
@@ -65,7 +78,7 @@ export function AirportInput({
       : 'block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5';
 
   return (
-    <div ref={wrapperRef} className="relative">
+    <div ref={wrapperRef} className={`relative ${open ? 'z-40' : 'z-10'}`}>
       <label className={labelClasses}>{label}</label>
       <div className="relative">
         <MapPin
@@ -76,10 +89,24 @@ export function AirportInput({
         <input
           type="text"
           value={query}
-          onFocus={() => setOpen(true)}
+          autoComplete="off"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          onFocus={() => {
+            setHasTyped(false);
+            setOptions(searchAirportsLocal('', 12));
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setOpen(false);
+            }
+          }}
           onChange={(e) => {
             const val = e.target.value;
+            setHasTyped(true);
             setQuery(val);
+            setOptions(searchAirportsLocal(val, 12));
             setOpen(true);
             if (/^[A-Za-z]{3}$/.test(val.trim())) {
               onChange(val.trim().toUpperCase());
@@ -101,6 +128,7 @@ export function AirportInput({
               <button
                 type="button"
                 onClick={() => {
+                  setHasTyped(false);
                   setQuery(`${airport.city} (${airport.iata})`);
                   onChange(airport.iata, airport);
                   setOpen(false);

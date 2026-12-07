@@ -1,3 +1,4 @@
+import { searchAirportsLocal } from '../data/airports';
 import type {
   AirportOption,
   ApiLogEntry,
@@ -47,9 +48,26 @@ async function parseJsonSafe<T>(res: Response): Promise<T> {
 }
 
 export async function fetchAirports(query: string): Promise<AirportOption[]> {
-  const res = await fetch(`/api/airports?q=${encodeURIComponent(query)}`);
-  const data = await parseJsonSafe<{ airports?: AirportOption[] }>(res);
-  return Array.isArray(data.airports) ? data.airports : [];
+  const localAirports = searchAirportsLocal(query, 12);
+  try {
+    const res = await fetch(`/api/airports?q=${encodeURIComponent(query)}`);
+    const data = await parseJsonSafe<{ airports?: AirportOption[] }>(res);
+    const remote = Array.isArray(data.airports) ? data.airports : [];
+    if (remote.length === 0) {
+      return localAirports;
+    }
+    const seen = new Set(remote.map((a) => a.iata));
+    const merged = [...remote];
+    for (const local of localAirports) {
+      if (!seen.has(local.iata)) {
+        seen.add(local.iata);
+        merged.push(local);
+      }
+    }
+    return merged.slice(0, 12);
+  } catch {
+    return localAirports;
+  }
 }
 
 export interface SearchFlightsResponse {

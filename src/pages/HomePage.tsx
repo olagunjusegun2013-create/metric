@@ -163,7 +163,7 @@ export function HomePage({
         aria-label="Featured international destinations"
         onMouseEnter={() => setIsPaused(true)}
         onMouseLeave={() => setIsPaused(false)}
-        className="relative bg-[#07101E] text-white min-h-[620px] lg:min-h-[680px] flex flex-col justify-between"
+        className="relative z-20 bg-[#07101E] text-white min-h-[620px] lg:min-h-[680px] flex flex-col justify-between"
       >
         {/* Crossfading Destination Backdrop Images */}
         <div className="absolute inset-0 overflow-hidden" aria-hidden="true">
