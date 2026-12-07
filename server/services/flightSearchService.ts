@@ -45,20 +45,29 @@ export async function searchFlightsAggregated(
   incrementSearchCounter();
   const settings = getPlatformSettings();
 
+  const ignavReady = settings.ignavEnabled && ignavService.isConfigured();
+  const amadeusReady = settings.amadeusEnabled && amadeusAdapter.isConfigured();
+
   const tasks: Promise<FareSearchResult>[] = [];
 
-  if (settings.ignavEnabled) {
+  if (ignavReady) {
     tasks.push(ignavService.searchFlights(params, options));
   }
 
-  if (settings.amadeusEnabled && amadeusAdapter.isConfigured()) {
+  if (amadeusReady) {
     tasks.push(amadeusAdapter.searchFlights(params, options));
   }
 
   if (tasks.length === 0) {
+    if (!settings.ignavEnabled && !settings.amadeusEnabled) {
+      throw new UpstreamApiError(
+        503,
+        'All flight discovery providers are currently disabled by platform settings.'
+      );
+    }
     throw new UpstreamApiError(
       503,
-      'All flight discovery providers are currently disabled by platform settings.'
+      'No live flight provider credentials are configured on this server. Add IGNAV_API_KEY (or AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET) in your hosting Environment Variables (e.g., Vercel Project Settings) and redeploy.'
     );
   }
 
@@ -149,6 +158,19 @@ export async function revalidateFlightOffer(
       currency: input.currency,
     });
   }
+  if (!ignavService.isConfigured()) {
+    if (amadeusAdapter.isConfigured()) {
+      return amadeusAdapter.priceOffer({
+        amadeusOfferKey: input.amadeusOfferKey,
+        previousFareAmount: input.previousFareAmount,
+        currency: input.currency,
+      });
+    }
+    throw new UpstreamApiError(
+      503,
+      'No live flight provider credentials are configured on this server. Add IGNAV_API_KEY (or AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET) in your hosting Environment Variables and redeploy.'
+    );
+  }
   return ignavService.revalidateOffer(input);
 }
 
@@ -159,7 +181,14 @@ export async function searchFlexibleDatesAggregated(
   cabinClass: CabinClass,
   currency: CurrencyCode
 ): Promise<{ dates: FlexibleDateFare[]; isSampleData: boolean; provider: string }> {
-  return ignavService.searchFlexibleDates(origin, destination, centerDate, cabinClass, currency);
+  const settings = getPlatformSettings();
+  if (settings.ignavEnabled && ignavService.isConfigured()) {
+    return ignavService.searchFlexibleDates(origin, destination, centerDate, cabinClass, currency);
+  }
+  if (settings.amadeusEnabled && amadeusAdapter.isConfigured()) {
+    return amadeusAdapter.searchFlexibleDates(origin, destination, centerDate, cabinClass, currency);
+  }
+  return { dates: [], isSampleData: false, provider: 'None' };
 }
 
 export async function getBookingLinksForItinerary(ignavId: string) {
@@ -167,7 +196,14 @@ export async function getBookingLinksForItinerary(ignavId: string) {
 }
 
 export async function lookupAirportsWithProvider(query: string) {
-  return ignavService.lookupAirports(query);
+  const settings = getPlatformSettings();
+  if (settings.ignavEnabled && ignavService.isConfigured()) {
+    return ignavService.lookupAirports(query);
+  }
+  if (settings.amadeusEnabled && amadeusAdapter.isConfigured()) {
+    return amadeusAdapter.lookupAirports(query);
+  }
+  return [];
 }
 
 export function getDestinationHighlights(
