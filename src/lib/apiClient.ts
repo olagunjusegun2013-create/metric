@@ -28,11 +28,15 @@ async function parseJsonSafe<T>(res: Response): Promise<T> {
 
   if (!res.ok) {
     const errObj = data && typeof data === 'object' ? (data as { error?: unknown }) : null;
-    const errMsg =
-      typeof errObj?.error === 'string' && errObj.error.trim().length > 0
-        ? errObj.error
-        : `Request failed (${res.status})`;
-    throw new Error(errMsg);
+    if (typeof errObj?.error === 'string' && errObj.error.trim().length > 0) {
+      throw new Error(errObj.error);
+    }
+    if (res.status === 404) {
+      throw new Error(
+        'Flight API endpoint could not be reached (404). Please verify the backend server is running.'
+      );
+    }
+    throw new Error(`Request failed (${res.status})`);
   }
 
   if (data === null || typeof data !== 'object') {
