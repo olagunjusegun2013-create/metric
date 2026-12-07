@@ -1,5 +1,5 @@
-import { ExternalLink, MailWarning, Search, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { ExternalLink, MailWarning, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import type {
   FlightNotificationRecord,
@@ -19,6 +19,7 @@ interface DashboardPageProps {
   onDeleteAlert: (id: string) => Promise<void>;
   onRunSavedSearch: (params: FlightSearchParams) => void;
   onNavigateAlerts: () => void;
+  onOpenAuth?: () => void;
 }
 
 type DashTab = 'overview' | 'saved' | 'alerts' | 'history' | 'settings';
@@ -32,11 +33,13 @@ export function DashboardPage({
   onDeleteAlert,
   onRunSavedSearch,
   onNavigateAlerts,
+  onOpenAuth,
 }: DashboardPageProps) {
   const {
     user,
     profile,
     resendVerificationEmail,
+    reloadUser,
     updateUserPreferences,
     resetPassword,
   } = useAuth();
@@ -47,13 +50,37 @@ export function DashboardPage({
   const [emailNotifs, setEmailNotifs] = useState(profile?.emailNotifications ?? true);
   const [browserNotifs, setBrowserNotifs] = useState(profile?.browserNotifications ?? false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checkingVerification, setCheckingVerification] = useState(false);
+
+  useEffect(() => {
+    setFullName(profile?.fullName || user?.displayName || '');
+    if (profile?.preferredCurrency) {
+      setCurrency(profile.preferredCurrency);
+    }
+    if (typeof profile?.emailNotifications === 'boolean') {
+      setEmailNotifs(profile.emailNotifications);
+    }
+    if (typeof profile?.browserNotifications === 'boolean') {
+      setBrowserNotifs(profile.browserNotifications);
+    }
+  }, [profile, user?.displayName]);
 
   if (!user) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-16 text-center">
+      <div className="max-w-4xl mx-auto px-4 py-16 text-center space-y-4">
         <p className="text-base text-slate-600 dark:text-slate-400">
           Please sign in to access your personal Traveller Dashboard.
         </p>
+        {onOpenAuth && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="px-5 py-2.5 rounded-lg bg-[#0B192C] dark:bg-sky-600 text-white text-sm font-semibold hover:opacity-95 transition-opacity"
+          >
+            Sign In / Create Account
+          </button>
+        )}
       </div>
     );
   }
@@ -61,13 +88,36 @@ export function DashboardPage({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
-    await updateUserPreferences({
-      fullName: fullName.trim() || 'Traveller',
-      preferredCurrency: currency,
-      emailNotifications: emailNotifs,
-      browserNotifications: browserNotifs,
-    });
-    setStatusMsg('Account preferences updated.');
+    setErrorMsg(null);
+    try {
+      await updateUserPreferences({
+        fullName: fullName.trim() || 'Traveller',
+        preferredCurrency: currency,
+        emailNotifications: emailNotifs,
+        browserNotifications: browserNotifs,
+      });
+      setStatusMsg('Account preferences updated.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save preferences.');
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    setCheckingVerification(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const verified = await reloadUser();
+      if (verified) {
+        setStatusMsg('Email verified! Your dashboard and alerts are now synced.');
+      } else {
+        setErrorMsg('Your email is still unverified. Click the link in your inbox, then check again.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to verify status right now.');
+    } finally {
+      setCheckingVerification(false);
+    }
   };
 
   return (
@@ -82,16 +132,33 @@ export function DashboardPage({
               Firestore.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              await resendVerificationEmail();
-              setStatusMsg('Verification email resent.');
-            }}
-            className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-600"
-          >
-            Resend Verification Email
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCheckVerification}
+              disabled={checkingVerification}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-700/40 text-amber-900 dark:text-amber-100 text-xs font-semibold hover:bg-amber-100/70 dark:hover:bg-amber-900/40 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingVerification ? 'animate-spin' : ''}`} />
+              <span>I&apos;ve Verified</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setStatusMsg(null);
+                setErrorMsg(null);
+                try {
+                  await resendVerificationEmail();
+                  setStatusMsg('Verification email resent.');
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Unable to resend verification email.');
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-600"
+            >
+              Resend Verification Email
+            </button>
+          </div>
         </div>
       )}
 
@@ -133,6 +200,11 @@ export function DashboardPage({
       {statusMsg && (
         <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
           {statusMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+          {errorMsg}
         </div>
       )}
 
@@ -453,8 +525,14 @@ export function DashboardPage({
               <button
                 type="button"
                 onClick={async () => {
-                  await resetPassword(user.email!);
-                  setStatusMsg('Password reset link sent to your email.');
+                  setStatusMsg(null);
+                  setErrorMsg(null);
+                  try {
+                    await resetPassword(user.email!);
+                    setStatusMsg('Password reset link sent to your email.');
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Unable to send password reset email.');
+                  }
                 }}
                 className="text-xs text-slate-600 dark:text-slate-400 underline"
               >

@@ -27,6 +27,26 @@ function defaultDateOffset(days: number): string {
   return new Date(Date.now() + days * 86400 * 1000).toISOString().slice(0, 10);
 }
 
+function resolvePathRoute(pathname: string): {
+  page: PageView;
+  authMode: 'signin' | 'register' | null;
+} {
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (normalized === '/login' || normalized === '/signin') {
+    return { page: 'home', authMode: 'signin' };
+  }
+  if (normalized === '/register' || normalized === '/signup') {
+    return { page: 'home', authMode: 'register' };
+  }
+  if (normalized === '/dashboard') return { page: 'dashboard', authMode: null };
+  if (normalized === '/alerts') return { page: 'alerts', authMode: null };
+  if (normalized === '/explore') return { page: 'explore', authMode: null };
+  if (normalized === '/search') return { page: 'search', authMode: null };
+  if (normalized === '/intelligence') return { page: 'intelligence', authMode: null };
+  if (normalized === '/admin') return { page: 'admin', authMode: null };
+  return { page: 'home', authMode: null };
+}
+
 function MyTripShell() {
   const { preferredCurrency } = useAuth();
   const {
@@ -46,10 +66,17 @@ function MyTripShell() {
     evaluateAlertsNow,
   } = useTravelData();
 
-  const [currentPage, setCurrentPage] = useState<PageView>('home');
+  const initialRoute =
+    typeof window !== 'undefined'
+      ? resolvePathRoute(window.location.pathname)
+      : { page: 'home' as PageView, authMode: null };
+
+  const [currentPage, setCurrentPage] = useState<PageView>(initialRoute.page);
   const [darkMode, setDarkMode] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register'>('signin');
+  const [authModalOpen, setAuthModalOpen] = useState(initialRoute.authMode !== null);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register'>(
+    initialRoute.authMode ?? 'signin'
+  );
   const [selectedBookingOffer, setSelectedBookingOffer] = useState<FlightOffer | null>(null);
   const [selectedDestination, setSelectedDestination] = useState<CuratedDestination | null>(null);
 
@@ -100,6 +127,21 @@ function MyTripShell() {
       root.classList.remove('dark');
     }
   }, [darkMode]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = resolvePathRoute(window.location.pathname);
+      setCurrentPage(next.page);
+      if (next.authMode) {
+        setAuthModalMode(next.authMode);
+        setAuthModalOpen(true);
+      } else {
+        setAuthModalOpen(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const savedFlightKeys = useMemo(() => {
     return new Set(
@@ -463,6 +505,10 @@ function MyTripShell() {
             onDeleteAlert={deletePriceAlert}
             onRunSavedSearch={executeSearch}
             onNavigateAlerts={() => handleNavigate('alerts')}
+            onOpenAuth={() => {
+              setAuthModalMode('signin');
+              setAuthModalOpen(true);
+            }}
           />
         )}
 
@@ -489,7 +535,15 @@ function MyTripShell() {
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          if (typeof window !== 'undefined') {
+            const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+            if (path === '/login' || path === '/signin' || path === '/register' || path === '/signup') {
+              window.history.replaceState(null, '', '/');
+            }
+          }
+        }}
       />
     </div>
   );

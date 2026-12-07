@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -18,21 +18,72 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError(null);
+      setMessage(null);
+    }
+  }, [open, initialMode]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, loading, onClose]);
+
   if (!open) return null;
 
   const formatAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
     const raw = err instanceof Error ? err.message : String(err);
-    if (raw.includes('auth/operation-not-allowed')) {
-      return 'Email/Password sign-in is not yet enabled in the Firebase Console (Authentication > Sign-in method). You can sign in immediately with Google below.';
+    const combined = `${code} ${raw}`;
+
+    if (combined.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Sign-in is not authorized for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
     }
-    if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+    if (combined.includes('auth/operation-not-allowed')) {
+      return 'This sign-in provider is not yet enabled in Firebase Console (Authentication → Sign-in method). Try Google Sign-In or enable Email/Password.';
+    }
+    if (combined.includes('auth/popup-blocked')) {
+      return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again, or sign in with Email below.';
+    }
+    if (
+      combined.includes('auth/popup-closed-by-user') ||
+      combined.includes('auth/cancelled-popup-request')
+    ) {
+      return 'Sign-in popup was closed before completing. Please try again.';
+    }
+    if (
+      combined.includes('auth/invalid-credential') ||
+      combined.includes('auth/wrong-password') ||
+      combined.includes('auth/user-not-found')
+    ) {
       return 'Incorrect email or password. Please check your credentials and try again.';
     }
-    if (raw.includes('auth/email-already-in-use')) {
+    if (combined.includes('auth/invalid-email')) {
+      return 'Please enter a valid email address.';
+    }
+    if (combined.includes('auth/email-already-in-use')) {
       return 'An account with this email already exists. Try signing in instead.';
     }
-    if (raw.includes('auth/weak-password')) {
+    if (combined.includes('auth/weak-password')) {
       return 'Please choose a stronger password (at least 6 characters).';
+    }
+    if (combined.includes('auth/too-many-requests')) {
+      return 'Too many attempts detected. Please wait a moment and try again.';
+    }
+    if (combined.includes('auth/network-request-failed')) {
+      return 'Network error while reaching the authentication server. Check your connection and try again.';
     }
     return raw;
   };
@@ -49,7 +100,9 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
         onClose();
       } else if (mode === 'register') {
         await registerWithEmail(fullName, email, password);
-        setMessage('Account created. A verification link has been sent to your email.');
+        setMessage(
+          'Account created! A verification link has been sent to your email. Please verify your email to sync saved flights and alerts.'
+        );
       } else {
         await resetPassword(email);
         setMessage('Password reset instructions sent if an account exists for that email.');
@@ -63,6 +116,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
 
   const handleGoogle = async () => {
     setError(null);
+    setMessage(null);
     setLoading(true);
     try {
       await signInWithGoogle();
@@ -80,8 +134,13 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+      }}
     >
-      <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 shadow-2xl">
+      <div className="max-w-md w-full max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between">
           <div>
             <h2
@@ -101,8 +160,9 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           <button
             type="button"
             onClick={onClose}
+            disabled={loading}
             aria-label="Close authentication modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
@@ -112,7 +172,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           type="button"
           onClick={handleGoogle}
           disabled={loading}
-          className="w-full py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors"
+          className="w-full py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
             <path
@@ -144,12 +204,17 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
         <form onSubmit={handleSubmit} className="space-y-3">
           {mode === 'register' && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label
+                htmlFor="auth-full-name"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
                 Full Name
               </label>
               <input
+                id="auth-full-name"
                 type="text"
                 required
+                autoComplete="name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Adaeze Okafor"
@@ -159,12 +224,17 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+            <label
+              htmlFor="auth-email"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            >
               Email Address
             </label>
             <input
+              id="auth-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
@@ -174,13 +244,18 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
 
           {mode !== 'reset' && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
                 Password
               </label>
               <input
+                id="auth-password"
                 type="password"
                 required
                 minLength={6}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 6 characters"
@@ -190,7 +265,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           )}
 
           {error && (
-            <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg p-2.5">
+            <p
+              role="alert"
+              className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg p-2.5"
+            >
               {error}
             </p>
           )}

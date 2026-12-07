@@ -203,7 +203,7 @@ export function useTravelData() {
       unsubHistory();
       unsubObs();
     };
-  }, [authReady, user]);
+  }, [authReady, user, user?.emailVerified]);
 
   const saveFlight = async (offer: FlightOffer) => {
     if (!user || !user.emailVerified) {

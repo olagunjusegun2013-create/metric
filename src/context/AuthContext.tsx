@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -47,6 +47,7 @@ interface AuthContextValue {
   registerWithEmail: (fullName: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
+  reloadUser: () => Promise<boolean>;
   updateUserPreferences: (patch: Partial<Pick<UserProfileDoc, 'fullName' | 'preferredCurrency' | 'emailNotifications' | 'browserNotifications'>>) => Promise<void>;
   logout: () => Promise<void>;
   getIdToken: () => Promise<string | null>;
@@ -62,15 +63,67 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [isAdminDoc, setIsAdminDoc] = useState(false);
   const [localCurrency, setLocalCurrency] = useState<CurrencyCode>('NGN');
+  const [, setUserRefreshTick] = useState(0);
+  const localCurrencyRef = useRef<CurrencyCode>('NGN');
 
   useEffect(() => {
+    localCurrencyRef.current = localCurrency;
+  }, [localCurrency]);
+
+  const ensureUserProfileDoc = useCallback(async (firebaseUser: User) => {
+    if (!firebaseUser.emailVerified) return;
+    const userRef = doc(db, 'users', firebaseUser.uid);
+    try {
+      const existingSnap = await getDoc(userRef);
+      if (!existingSnap.exists()) {
+        const safeName = (
+          firebaseUser.displayName ||
+          firebaseUser.email?.split('@')[0] ||
+          'Traveller'
+        ).slice(0, 120);
+        const newProfile: Record<string, unknown> = {
+          uid: firebaseUser.uid,
+          fullName: safeName,
+          email: (firebaseUser.email || '').slice(0, 160),
+          preferredCurrency: localCurrencyRef.current,
+          emailNotifications: true,
+          browserNotifications: false,
+          role: 'user',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 500) {
+          newProfile.profileImage = firebaseUser.photoURL;
+        }
+        await setDoc(userRef, newProfile);
+      }
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
+      } catch {
+        // Error already logged cleanly by handleFirestoreError; do not block auth readiness
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let authEventSeq = 0;
     let unsubProfile: (() => void) | undefined;
     let unsubAdmin: (() => void) | undefined;
 
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (unsubProfile) unsubProfile();
-      if (unsubAdmin) unsubAdmin();
+      const seq = ++authEventSeq;
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = undefined;
+      }
+      if (unsubAdmin) {
+        unsubAdmin();
+        unsubAdmin = undefined;
+      }
 
+      if (!active) return;
       setUser(firebaseUser);
 
       if (!firebaseUser) {
@@ -93,33 +146,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
 
       // Ensure user profile exists when email is verified
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      if (firebaseUser.emailVerified) {
-        try {
-          const existingSnap = await getDoc(userRef);
-          if (!existingSnap.exists()) {
-            const safeName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Traveller').slice(0, 120);
-            const newProfile: Record<string, unknown> = {
-              uid: firebaseUser.uid,
-              fullName: safeName,
-              email: (firebaseUser.email || '').slice(0, 160),
-              preferredCurrency: localCurrency,
-              emailNotifications: true,
-              browserNotifications: false,
-              role: 'user',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            };
-            if (firebaseUser.photoURL && firebaseUser.photoURL.length <= 500) {
-              newProfile.profileImage = firebaseUser.photoURL;
-            }
-            await setDoc(userRef, newProfile);
-          }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
-        }
-      }
+      await ensureUserProfileDoc(firebaseUser);
+      if (!active || seq !== authEventSeq) return;
 
+      const userRef = doc(db, 'users', firebaseUser.uid);
       unsubProfile = onSnapshot(
         userRef,
         (snap) => {
@@ -135,17 +165,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAuthReady(true);
         },
         (err) => {
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+          try {
+            handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+          } catch {
+            // Logged structured Firestore error; unblock auth readiness
+          }
+          setAuthReady(true);
         }
       );
     });
 
     return () => {
+      active = false;
       unsubAuth();
       if (unsubProfile) unsubProfile();
       if (unsubAdmin) unsubAdmin();
     };
-  }, []);
+  }, [ensureUserProfileDoc]);
 
   const isAdmin = Boolean(
     user &&
@@ -179,6 +215,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (auth.currentUser) {
       await sendEmailVerification(auth.currentUser);
     }
+  };
+
+  const reloadUser = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const refreshed = auth.currentUser;
+    if (refreshed) {
+      setUser(refreshed);
+      setUserRefreshTick((n) => n + 1);
+      if (refreshed.emailVerified) {
+        await ensureUserProfileDoc(refreshed);
+      }
+      return Boolean(refreshed.emailVerified);
+    }
+    return false;
   };
 
   const updateUserPreferences = async (
@@ -240,6 +292,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         registerWithEmail,
         resetPassword,
         resendVerificationEmail,
+        reloadUser,
         updateUserPreferences,
         logout,
         getIdToken,
